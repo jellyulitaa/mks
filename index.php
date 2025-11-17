@@ -1,178 +1,271 @@
+<?php
+
+$jsonPath = __DIR__ . '/data_sekolah.json';
+$jsonRaw  = file_get_contents($jsonPath);
+if ($jsonRaw === false) die("Gagal membaca file JSON.");
+$records = json_decode($jsonRaw, true);
+if (json_last_error() !== JSON_ERROR_NONE) die("Format JSON rusak: " . json_last_error_msg());
+
+$alert = "";
+
+function cekKode(array $records, string $sch, string $pend, string $code): ?string {
+    $code = trim($code);
+    foreach ($records as $rec) {
+        if (($rec['sekolah'] ?? '') !== $sch) continue;
+
+        $lp = $rec['pendamping'] ?? [];
+        $lc = $rec['verification_codes'] ?? [];
+        $lp = is_array($lp) ? $lp : [$lp];
+        $lc = is_array($lc) ? $lc : [$lc];
+
+        foreach ($lp as $i => $p) {
+            if ($p !== $pend) continue;
+
+            if (count($lp) === count($lc)) {
+                $exp = $lc[$i] ?? null;
+                if ($exp !== null && $exp === $code) return $rec['pdf_file'] ?? null;
+            } else {
+                if (in_array($code, $lc, true)) return $rec['pdf_file'] ?? null;
+            }
+        }
+    }
+    return null;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === "POST" && ($_POST['action'] ?? "") === "verify_download") {
+    $sch  = trim($_POST['school_name'] ?? "");
+    $pend = trim($_POST['pendamping_name'] ?? "");
+    $kode = trim($_POST['code_input'] ?? "");
+
+    if (!preg_match('/^[0-9]{4}$/', $kode)) {
+        $alert = "Kode harus 4 digit.";
+    } else {
+        $pdf = cekKode($records, $sch, $pend, $kode);
+        if ($pdf === null) {
+            $alert = "Kode salah atau data tidak cocok.";
+        } else {
+            $path = __DIR__ . "/pdf_files/" . basename($pdf);
+            if (!is_file($path)) {
+                $alert = "PDF tidak ditemukan. Hubungi panitia.";
+            } else {
+                if (ob_get_length()) ob_end_clean();
+                header("Content-Type: application/pdf");
+                header("Content-Disposition: attachment; filename=\"" . basename($pdf) . "\"");
+                header("Content-Length: " . filesize($path));
+                header("Cache-Control: must-revalidate");
+                readfile($path);
+                exit;
+            }
+        }
+    }
+}
+
+$perSekolah = [];
+foreach ($records as $row) {
+    $nm = $row['sekolah'] ?? "";
+    if ($nm === "") continue;
+    if (!isset($perSekolah[$nm])) {
+        $perSekolah[$nm] = ["pdf" => $row['pdf_file'] ?? "", "pend" => []];
+    }
+    $p = $row['pendamping'] ?? [];
+    $p = is_array($p) ? $p : [$p];
+    foreach ($p as $x) $perSekolah[$nm]["pend"][] = $x;
+}
+ksort($perSekolah);
+
+?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Daftar Peserta Bebras Challenge 2025</title>
-    <link rel="stylesheet" href="style.css">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Daftar Peserta Bebras 2025</title>
+<style>
+    body {
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        margin: 0;
+        padding: 0;
+        background: #f5f7ef;
+        color: #333;
+    }
+    h1 {
+        text-align: center;
+        margin: 30px 0;
+        color: #4a6c48;
+    }
+    .container {
+        max-width: 900px;
+        margin: auto;
+        padding: 0 20px 40px;
+    }
+    .box {
+        border: 1px solid #c8d3b5;
+        padding: 20px;
+        margin-bottom: 20px;
+        border-radius: 8px;
+        background: #ffffff;
+        box-shadow: 0 3px 6px rgba(0,0,0,0.05);
+        transition: transform 0.2s;
+    }
+    .box:hover {
+        transform: translateY(-2px);
+    }
+    .err {
+        background: #f8d7da;
+        padding: 12px;
+        border: 1px solid #d88a90;
+        margin-bottom: 20px;
+        color: #7a1f27;
+        border-radius: 6px;
+    }
+    .btn-download {
+        padding: 6px 12px;
+        cursor: pointer;
+        background: #7da87b;
+        border: none;
+        border-radius: 5px;
+        color: white;
+        font-size: 0.95em;
+        transition: background 0.2s;
+    }
+    .btn-download:hover {
+        background: #6b9469;
+    }
+    ul {
+        padding-left: 18px;
+        margin-top: 10px;
+    }
+    li {
+        margin-bottom: 8px;
+    }
+    .overlay {
+        display: none;
+        position: fixed;
+        left: 0; top: 0;
+        width: 100%; height: 100%;
+        background: rgba(0,0,0,0.35);
+        z-index: 99;
+    }
+    .pop {
+        background: #ffffff;
+        margin: 8% auto;
+        padding: 25px 20px;
+        max-width: 380px;
+        border-radius: 8px;
+        border: 1px solid #c9c9c9;
+        box-shadow: 0 6px 12px rgba(0,0,0,0.15);
+    }
+    .close {
+        float: right;
+        font-size: 22px;
+        cursor: pointer;
+        color: #444;
+    }
+    .close:hover {
+        color: #000;
+    }
+    .err-small {
+        color: #7a1f27;
+        font-size: 0.9em;
+        margin-bottom: 10px;
+    }
+    input[type=text] {
+        width: 100%;
+        padding: 8px;
+        margin-bottom: 12px;
+        border: 1px solid #bcd0b8;
+        border-radius: 5px;
+        box-sizing: border-box;
+    }
+    input[type=text]:focus {
+        border-color: #7da87b;
+        outline: none;
+    }
+    .btn-submit {
+        width: 100%;
+        padding: 8px;
+        font-size: 1em;
+        background: #7da87b;
+        color: white;
+        border: none;
+        border-radius: 5px;
+        cursor: pointer;
+        transition: background 0.2s;
+    }
+    .btn-submit:hover {
+        background: #6b9469;
+    }
+</style>
 </head>
 <body>
 
 <h1>Daftar Peserta Bebras Challenge 2025</h1>
 
-<div class="school-list">
-    <?php
-    // Baca file JSON
-    $json_file = 'data_sekolah.json';
-    $json_data = file_get_contents($json_file);
-    if ($json_data === false) {
-        die("Error: Tidak dapat membaca file $json_file.");
-    }
-    $data = json_decode($json_data, true);
-    if (json_last_error() !== JSON_ERROR_NONE) {
-        die("Error: Format JSON tidak valid di $json_file. " . json_last_error_msg());
-    }
+<div class="container">
+<?php if ($alert !== ""): ?>
+    <div class="err"><?= htmlspecialchars($alert) ?></div>
+<?php endif; ?>
 
-    // Kelompokkan data berdasarkan sekolah (untuk menampilkan daftar pendamping)
-    $grouped_data = [];
-    foreach ($data as $item) {
-        $school_name = $item['sekolah'];
-        if (!isset($grouped_data[$school_name])) {
-            $grouped_data[$school_name] = [
-                'pdf_file' => $item['pdf_file'], // Ambil PDF file dari entri pertama
-                'pendamping_list' => []
-            ];
-        }
-        // Gabungkan semua pendamping dan kode verifikasi untuk sekolah ini
-        foreach ($item['pendamping'] as $idx => $pendamping_nama) {
-             $grouped_data[$school_name]['pendamping_list'][] = [
-                 'name' => $pendamping_nama,
-                 'code' => $item['verification_codes'][$idx] // Ambil kode verifikasi yang sesuai
-             ];
-        }
-    }
-
-    // Urutkan daftar sekolah
-    ksort($grouped_data);
-
-    foreach ($grouped_data as $school_name => $school_info) {
-        $sekolah_nama = htmlspecialchars($school_name);
-        $pdf_file = $school_info['pdf_file'];
-        $pendamping_list = $school_info['pendamping_list'];
-
-        echo "<div class='school-item'>";
-        echo "<h3>$sekolah_nama</h3>";
-        echo "<ul class='pendamping-list'>";
-
-        foreach ($pendamping_list as $pendamping) {
-            $pendamping_nama = htmlspecialchars($pendamping['name']);
-            $verification_code = $pendamping['code']; // Kode untuk verifikasi
-
-            // Gunakan kode verifikasi sebagai identifier untuk tombol
-            echo "<li>";
-            echo "<strong>Pendamping:</strong> $pendamping_nama ";
-            echo "<button class='download-btn' onclick='openModal(\"$pdf_file\", \"$verification_code\", \"$pendamping_nama\")'>Download PDF</button>";
-            echo "</li>";
-        }
-
-        echo "</ul>";
-        echo "</div>";
-    }
-    ?>
+<?php foreach ($perSekolah as $namasek => $blk): ?>
+<div class="box">
+    <h3><?= htmlspecialchars($namasek) ?></h3>
+    <ul>
+        <?php foreach ($blk["pend"] as $p): ?>
+        <li>
+            <b>Pendamping:</b> <?= htmlspecialchars($p) ?>
+            <button class="btn-download" data-sch="<?= htmlspecialchars($namasek) ?>" data-p="<?= htmlspecialchars($p) ?>">Download PDF</button>
+        </li>
+        <?php endforeach; ?>
+    </ul>
+</div>
+<?php endforeach; ?>
 </div>
 
-<!-- The Modal -->
-<div id="myModal" class="modal">
-    <div class="modal-content">
-        <span class="close" onclick="closeModal()">&times;</span>
+<div id="modal" class="overlay">
+    <div class="pop">
+        <span class="close">&#10006;</span>
         <h3>Verifikasi Unduhan</h3>
-        <p id="modal-pendamping-name"></p>
-        <p>Masukkan 4 digit terakhir nomor telepon pendamping untuk mengunduh PDF.</p>
-        <form id="verificationForm">
-            <input type="hidden" id="pdfFileInput" name="pdf_file">
-            <input type="hidden" id="expectedCodeInput" name="expected_code"> <!-- Simpan kode yang benar di sini -->
-            <label for="verificationCode">Kode Verifikasi (4 Digit):</label>
-            <input type="text" id="verificationCode" name="code_input" placeholder="XXXX" maxlength="4" required>
-            <div id="errorMessage" class="error-message"></div>
-            <button type="submit">Verifikasi dan Unduh</button>
+        <p id="tampilPendamping"></p>
+        <p>Masukkan 4 digit terakhir nomor pendamping.</p>
+        <form id="formVerif" method="post">
+            <input type="hidden" name="action" value="verify_download">
+            <input type="hidden" id="fSek" name="school_name">
+            <input type="hidden" id="fPend" name="pendamping_name">
+            <input type="text" id="kode" name="code_input" maxlength="4" placeholder="XXXX">
+            <div id="clErr" class="err-small"></div>
+            <button type="submit" class="btn-submit">Verifikasi & Unduh</button>
         </form>
     </div>
 </div>
 
 <script>
-    const modal = document.getElementById("myModal");
+const modal=document.getElementById("modal");
+const closeBtn=document.querySelector(".close");
+const err=document.getElementById("clErr");
 
-    function openModal(pdfFile, expectedCode, pendampingName) {
-        document.getElementById("pdfFileInput").value = pdfFile;
-        document.getElementById("expectedCodeInput").value = expectedCode; // Simpan kode yang benar
-        document.getElementById("modal-pendamping-name").textContent = "Pendamping: " + pendampingName;
-        document.getElementById("verificationCode").value = ""; // Kosongkan input user
-        document.getElementById("errorMessage").textContent = ""; // Kosongkan error
-        modal.style.display = "block";
+// Tombol download sekolah
+document.querySelectorAll(".btn-download").forEach(b=>{
+    b.onclick=()=>{
+        document.getElementById("fSek").value=b.dataset.sch;
+        document.getElementById("fPend").value=b.dataset.p;
+        document.getElementById("tampilPendamping").textContent="Pendamping: "+b.dataset.p;
+        document.getElementById("kode").value="";
+        err.textContent="";
+        modal.style.display="block";
+    };
+});
+
+closeBtn.onclick=()=>modal.style.display="none";
+window.onclick=e=>{if(e.target===modal)modal.style.display="none"};
+
+document.getElementById("formVerif").addEventListener("submit",e=>{
+    let v=document.getElementById("kode").value.trim();
+    err.textContent="";
+    if(!/^[0-9]{4}$/.test(v)){
+        err.textContent="Kode wajib 4 digit angka.";
+        e.preventDefault();
     }
-
-    function closeModal() {
-        modal.style.display = "none";
-    }
-
-    // When the user clicks anywhere outside of the modal, close it
-    window.onclick = function(event) {
-        if (event.target == modal) {
-            closeModal();
-        }
-    }
-
-    // Handle form submission (Client-Side Verification) - Updated for forced download
-    document.getElementById("verificationForm").addEventListener("submit", function(event) {
-        event.preventDefault(); // Prevent default form submission
-
-        const input_code = document.getElementById("verificationCode").value.trim();
-        const expected_code = document.getElementById("expectedCodeInput").value; // Ambil kode yang benar
-        const errorMessageDiv = document.getElementById("errorMessage");
-        const pdfFileToDownload = document.getElementById("pdfFileInput").value;
-
-        // Clear previous error
-        errorMessageDiv.textContent = "";
-
-        if (input_code.length !== 4 || isNaN(input_code)) {
-            errorMessageDiv.textContent = "Kode harus berupa 4 digit angka.";
-            return;
-        }
-
-        if (input_code !== expected_code) {
-            errorMessageDiv.textContent = "Kode verifikasi salah.";
-            return;
-        }
-
-        // Jika kode benar, coba unduh file
-        // Membuat URL absolut untuk file PDF
-        const pdfUrl = `pdf_files/${encodeURIComponent(pdfFileToDownload)}`; // encodeURIComponent untuk keamanan nama file
-
-        // Coba trigger download menggunakan fetch dan Blob
-        // Ini lebih andal untuk memaksa download dibanding window.location.href
-        fetch(pdfUrl)
-            .then(response => {
-                if (!response.ok) {
-                    throw new Error(`Gagal mengambil file: ${response.status} ${response.statusText}`);
-                }
-                return response.blob(); // Ambil file sebagai Blob
-            })
-            .then(blob => {
-                // Buat URL objek untuk Blob
-                const blobUrl = window.URL.createObjectURL(blob);
-
-                // Buat link sementara untuk Blob
-                const downloadLink = document.createElement('a');
-                downloadLink.href = blobUrl;
-                downloadLink.download = pdfFileToDownload; // Nama file saat diunduh
-
-                // Simulasikan klik pada link download
-                document.body.appendChild(downloadLink);
-                downloadLink.click();
-
-                // Hapus link sementara dan bebaskan URL objek
-                document.body.removeChild(downloadLink);
-                window.URL.revokeObjectURL(blobUrl);
-
-                // Tutup modal setelah download dimulai
-                closeModal();
-            })
-            .catch(error => {
-                console.error('Error saat mengunduh file:', error);
-                errorMessageDiv.textContent = 'Gagal mengunduh file. Silakan coba lagi nanti.';
-            });
-
-    });
+});
 </script>
 
 </body>
